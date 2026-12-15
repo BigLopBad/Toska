@@ -1,12 +1,11 @@
-from sklearn.model_selection import train_test_split
+
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    precision_score,
-    recall_score,
-    f1_score
-)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+from ml.evaluation import evaluate_classification
 
 
 FEATURES = [
@@ -19,16 +18,42 @@ FEATURES = [
     "hour",
     "day",
     "month",
-    "day_of_week"
+    "day_of_week",
 ]
+
+TARGET = "condition_next_hour"
 
 
 def train_classification(df):
+    """Train and evaluate next-hour weather classification models."""
 
-    X = df[FEATURES]
-    y = df["condition_next_hour"]
+    required_columns = FEATURES + [TARGET]
 
-    split_index = int(len(df) * 0.8)
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing classification columns: {missing_columns}"
+        )
+
+    data = df.dropna(
+        subset=[TARGET]
+    ).copy()
+
+    if len(data) < 10:
+        raise ValueError(
+            "Not enough valid observations for classification."
+        )
+
+    X = data[FEATURES]
+    y = data[TARGET]
+
+    # Chronological split.
+    split_index = int(len(data) * 0.8)
 
     X_train = X.iloc[:split_index]
     X_test = X.iloc[split_index:]
@@ -36,22 +61,46 @@ def train_classification(df):
     y_train = y.iloc[:split_index]
     y_test = y.iloc[split_index:]
 
-    models = {
-        "Logistic Regression": LogisticRegression(
-            max_iter=1000
-        ),
-
-        "Random Forest": RandomForestClassifier(
-            n_estimators=100,
-            random_state=42,
-            n_jobs=-1
+    if y_train.nunique() < 2:
+        raise ValueError(
+            "Training data contains fewer than two classes."
         )
+
+    models = {
+        "Logistic Regression": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            (
+                "model",
+                LogisticRegression(
+                    max_iter=2000,
+                    random_state=42,
+                ),
+            ),
+        ]),
+
+        "Random Forest": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            (
+                "model",
+                RandomForestClassifier(
+                    n_estimators=200,
+                    random_state=42,
+                    n_jobs=-1,
+                ),
+            ),
+        ]),
     }
 
     results = {}
 
-    for name, model in models.items():
+    print("\nTraining class distribution:")
+    print(y_train.value_counts())
 
+    print("\nTesting class distribution:")
+    print(y_test.value_counts())
+
+    for name, model in models.items():
         model.fit(X_train, y_train)
 
         predictions = model.predict(X_test)
@@ -59,34 +108,19 @@ def train_classification(df):
         results[name] = {
             "model": model,
             "predictions": predictions,
-            "accuracy": accuracy_score(
-                y_test,
-                predictions
-            ),
-            "precision": precision_score(
+            **evaluate_classification(
                 y_test,
                 predictions,
-                average="weighted",
-                zero_division=0
             ),
-            "recall": recall_score(
-                y_test,
-                predictions,
-                average="weighted",
-                zero_division=0
-            ),
-            "f1": f1_score(
-                y_test,
-                predictions,
-                average="weighted",
-                zero_division=0
-            )
         }
 
-        print(f"\n--- {name} ---")
-        print(f"Accuracy:  {results[name]['accuracy']:.3f}")
-        print(f"Precision: {results[name]['precision']:.3f}")
-        print(f"Recall:    {results[name]['recall']:.3f}")
-        print(f"F1 Score:  {results[name]['f1']:.3f}")
+        result = results[name]
+
+        print(f"\n=== {name} ===")
+        print(f"Accuracy:  {result['accuracy']:.4f}")
+        print(f"Precision: {result['precision']:.4f}")
+        print(f"Recall:    {result['recall']:.4f}")
+        print(f"Weighted F1: {result['f1']:.4f}")
+        print(f"Macro F1:    {result['macro_f1']:.4f}")
 
     return results, y_test

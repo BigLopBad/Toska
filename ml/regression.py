@@ -1,12 +1,10 @@
-import numpy as np
 
-from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import (
-    mean_absolute_error,
-    mean_squared_error,
-    r2_score
-)
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression
+from sklearn.pipeline import Pipeline
+
+from ml.evaluation import evaluate_regression
 
 
 FEATURES = [
@@ -19,39 +17,46 @@ FEATURES = [
     "hour",
     "day",
     "month",
-    "day_of_week"
+    "day_of_week",
 ]
 
 TARGET = "temperature_next_hour"
 
 
-def evaluate_model(model, X_train, X_test, y_train, y_test):
-
-    model.fit(X_train, y_train)
-
-    predictions = model.predict(X_test)
-
-    mae = mean_absolute_error(y_test, predictions)
-    mse = mean_squared_error(y_test, predictions)
-    rmse = np.sqrt(mse)
-    r2 = r2_score(y_test, predictions)
-
-    return {
-        "model": model,
-        "predictions": predictions,
-        "mae": mae,
-        "mse": mse,
-        "rmse": rmse,
-        "r2": r2
-    }
-
-
 def train_regression(df):
+    """Train and evaluate next-hour temperature prediction models."""
 
-    X = df[FEATURES]
-    y = df[TARGET]
+    required_columns = FEATURES + [TARGET]
 
-    split_index = int(len(df) * 0.8)
+    missing_columns = [
+        column
+        for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing regression columns: {missing_columns}"
+        )
+
+    # The persistence baseline requires current temperature.
+    data = df.dropna(
+        subset=[TARGET, "temperature_2m"]
+    ).copy()
+
+    if len(data) < 10:
+        raise ValueError(
+            "Not enough valid observations for regression."
+        )
+
+    X = data[FEATURES]
+    y = data[TARGET]
+
+    # Chronological split: never shuffle time-series data.
+    split_index = int(len(data) * 0.8)
+
+    if split_index == 0 or split_index == len(data):
+        raise ValueError("Invalid train/test split.")
 
     X_train = X.iloc[:split_index]
     X_test = X.iloc[split_index:]
@@ -59,47 +64,65 @@ def train_regression(df):
     y_train = y.iloc[:split_index]
     y_test = y.iloc[split_index:]
 
-    # Model 1
-    linear_model = LinearRegression()
+    models = {
+        "linear": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("model", LinearRegression()),
+        ]),
 
-    linear_result = evaluate_model(
-        linear_model,
-        X_train,
-        X_test,
-        y_train,
-        y_test
-    )
+        "random_forest": Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            (
+                "model",
+                RandomForestRegressor(
+                    n_estimators=200,
+                    random_state=42,
+                    n_jobs=-1,
+                ),
+            ),
+        ]),
+    }
 
-    # Model 2
-    random_forest = RandomForestRegressor(
-        n_estimators=100,
-        random_state=42,
-        n_jobs=-1
-    )
+    results = {}
 
-    forest_result = evaluate_model(
-        random_forest,
-        X_train,
-        X_test,
-        y_train,
-        y_test
-    )
+    # Persistence baseline:
+    # Predict that the next hour has the current temperature.
+    baseline_predictions = X_test["temperature_2m"].to_numpy()
 
-    print("\n--- Regression Comparison ---")
+    results["baseline"] = {
+        "model": None,
+        "predictions": baseline_predictions,
+        **evaluate_regression(
+            y_test,
+            baseline_predictions,
+        ),
+    }
 
-    print("\nLinear Regression")
-    print(f"MAE:  {linear_result['mae']:.2f}")
-    print(f"RMSE: {linear_result['rmse']:.2f}")
-    print(f"R²:   {linear_result['r2']:.2f}")
+    for name, model in models.items():
+        model.fit(X_train, y_train)
 
-    print("\nRandom Forest")
-    print(f"MAE:  {forest_result['mae']:.2f}")
-    print(f"RMSE: {forest_result['rmse']:.2f}")
-    print(f"R²:   {forest_result['r2']:.2f}")
+        predictions = model.predict(X_test)
+
+        results[name] = {
+            "model": model,
+            "predictions": predictions,
+            **evaluate_regression(
+                y_test,
+                predictions,
+            ),
+        }
+
+    print("\n=== Regression Results ===")
+
+    for name, result in results.items():
+        print(f"\n{name}")
+
+        print(f"MAE:  {result['mae']:.4f}")
+        print(f"RMSE: {result['rmse']:.4f}")
+        print(f"R²:   {result['r2']:.4f}")
 
     return {
-        "linear": linear_result,
-        "random_forest": forest_result,
+        **results,
         "X_test": X_test,
-        "y_test": y_test
+        "y_test": y_test,
     }
